@@ -1,5 +1,7 @@
 import express from "express";
 import cors from "cors";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { unlink, writeFile } from "node:fs/promises";
 import { resolveConfirmation, startAgentTask } from "./agent.js";
@@ -14,6 +16,28 @@ import {
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+/**
+ * Once this is deployed somewhere public, anyone with the URL could direct
+ * the agent to run real commands on the server — not just an API-cost
+ * concern, actual code execution on a public host. If APP_PASSCODE is set
+ * (Render deploy), every /api request must carry it via the
+ * x-app-passcode header. Unset locally, so local dev is unaffected.
+ */
+const APP_PASSCODE = process.env.APP_PASSCODE;
+if (APP_PASSCODE) {
+  app.use("/api", (req, res, next) => {
+    if (req.path === "/health") {
+      next();
+      return;
+    }
+    if (req.header("x-app-passcode") === APP_PASSCODE) {
+      next();
+      return;
+    }
+    res.status(401).json({ error: "wrong passcode" });
+  });
+}
 
 /**
  * Kicks off an agent turn in the background and returns immediately with a
@@ -132,6 +156,19 @@ app.get("/api/status", (_req, res) => {
 
 app.get("/api/health", (_req, res) => {
   res.json({ ok: true });
+});
+
+// In production (Render), serve the built client alongside the API from
+// this one process, instead of running two separate services. Local dev
+// keeps using the Vite dev server on its own port with a proxy instead —
+// this block only activates when the built files actually exist.
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const clientDist = path.resolve(__dirname, "../../client/dist");
+app.use(express.static(clientDist));
+app.get(/^(?!\/api).*/, (_req, res) => {
+  res.sendFile(path.join(clientDist, "index.html"), (err) => {
+    if (err) res.status(404).send("Not built yet — run the client build first.");
+  });
 });
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3001;

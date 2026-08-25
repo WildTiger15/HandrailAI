@@ -1,6 +1,7 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useSpeechRecognition } from "./useSpeechRecognition";
 import { isSpeechSynthesisSupported, speak, stopSpeaking } from "./speech";
+import { apiFetch, PasscodeError, setStoredPasscode } from "./api";
 
 type ActionKind = "fix" | "delete" | "send" | "save" | "purchase" | "run";
 
@@ -79,6 +80,11 @@ export default function App() {
   const [input, setInput] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [voiceHint, setVoiceHint] = useState("Hold to talk, or type below.");
+  // Only relevant once this is deployed publicly and a passcode is set
+  // server-side — local dev never sees this screen. A wrong/expired
+  // passcode anywhere below routes here via handlePasscodeError.
+  const [needsPasscode, setNeedsPasscode] = useState(false);
+  const [passcodeInput, setPasscodeInput] = useState("");
   const [srActive, setSrActive] = useState(() => {
     try {
       return localStorage.getItem(SR_ACTIVE_KEY) === "true";
@@ -119,6 +125,10 @@ export default function App() {
     if (!srActiveRef.current) speak(text);
   }, []);
 
+  function handlePasscodeError() {
+    setNeedsPasscode(true);
+  }
+
   function updateTurn(id: string, patch: Partial<Turn>) {
     setTurns((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
   }
@@ -135,7 +145,7 @@ export default function App() {
     if (pollersRef.current.has(taskId)) return;
     const intervalId = window.setInterval(async () => {
       try {
-        const res = await fetch(`/api/tasks/${taskId}`);
+        const res = await apiFetch(`/api/tasks/${taskId}`);
         if (!res.ok) return;
         const task = await res.json();
 
@@ -153,7 +163,12 @@ export default function App() {
         if (task.status !== "running") {
           stopPolling(taskId);
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof PasscodeError) {
+          stopPolling(taskId);
+          handlePasscodeError();
+          return;
+        }
         // A transient poll-tick failure isn't worth alarming the user over.
       }
     }, POLL_INTERVAL_MS);
@@ -172,12 +187,16 @@ export default function App() {
         { id, userText: text, statusLine: "", reply: null, isError: false, pendingConfirmation: null, lastChange: null, isStatusCheck: true },
       ]);
       try {
-        const res = await fetch("/api/status");
+        const res = await apiFetch("/api/status");
         const data = await res.json();
         const answer: string = data.statusLine ?? "Nothing is running right now.";
         updateTurn(id, { reply: answer });
         announce(id, answer);
-      } catch {
+      } catch (err) {
+        if (err instanceof PasscodeError) {
+          handlePasscodeError();
+          return;
+        }
         const answer = "I couldn't check right now. Want to try again?";
         updateTurn(id, { reply: answer, isError: true });
         announce(id, answer);
@@ -186,7 +205,7 @@ export default function App() {
     }
 
     try {
-      const res = await fetch("/api/message", {
+      const res = await apiFetch("/api/message", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message: text }),
@@ -215,7 +234,11 @@ export default function App() {
       ]);
       announce(data.taskId, data.statusLine);
       startPolling(data.taskId);
-    } catch {
+    } catch (err) {
+      if (err instanceof PasscodeError) {
+        handlePasscodeError();
+        return;
+      }
       const id = nextLocalId("err");
       const line = "I couldn't reach the agent. Want to try again?";
       setTurns((prev) => [...prev, { id, userText: text, statusLine: "", reply: line, isError: true, pendingConfirmation: null, lastChange: null }]);
@@ -225,7 +248,7 @@ export default function App() {
 
   async function handleConfirmDecision(turnId: string, decision: "yes" | "no" | "more") {
     try {
-      const res = await fetch(`/api/tasks/${turnId}/confirm`, {
+      const res = await apiFetch(`/api/tasks/${turnId}/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ decision }),
@@ -240,7 +263,11 @@ export default function App() {
       // "yes"/"no" get picked up on the next regular poll tick, once the
       // agent has actually acted on the decision — no need to special-case
       // it here.
-    } catch {
+    } catch (err) {
+      if (err instanceof PasscodeError) {
+        handlePasscodeError();
+        return;
+      }
       setVoiceHint("I couldn't send that decision. Want to try again?");
       announce(turnId, "I couldn't send that decision. Want to try again?");
     }
@@ -248,14 +275,18 @@ export default function App() {
 
   async function handleUndo(turnId: string) {
     try {
-      const res = await fetch(`/api/tasks/${turnId}/undo`, { method: "POST" });
+      const res = await apiFetch(`/api/tasks/${turnId}/undo`, { method: "POST" });
       if (res.ok) {
         updateTurn(turnId, { lastChange: { undone: true } });
         announce(`${turnId}-undo`, "Went back to before that change.");
       } else {
         announce(`${turnId}-undo`, "I couldn't go back to before that change.");
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof PasscodeError) {
+        handlePasscodeError();
+        return;
+      }
       announce(`${turnId}-undo`, "I couldn't go back to before that change.");
     }
   }
@@ -309,6 +340,38 @@ export default function App() {
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     void handleUserMessage(input);
+  }
+
+  if (needsPasscode) {
+    return (
+      <main className="passcode-gate">
+        <h1>Handrail AI</h1>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const trimmed = passcodeInput.trim();
+            if (!trimmed) return;
+            setStoredPasscode(trimmed);
+            setPasscodeInput("");
+            setNeedsPasscode(false);
+          }}
+        >
+          <label htmlFor="passcode-input">This is a private test — enter the passcode you were given.</label>
+          <br />
+          <input
+            id="passcode-input"
+            type="password"
+            value={passcodeInput}
+            onChange={(e) => setPasscodeInput(e.target.value)}
+            autoComplete="off"
+            autoFocus
+          />
+          <button type="submit" disabled={!passcodeInput.trim()}>
+            Continue
+          </button>
+        </form>
+      </main>
+    );
   }
 
   return (

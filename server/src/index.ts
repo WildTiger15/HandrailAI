@@ -24,14 +24,17 @@ app.use(express.json());
  * (Render deploy), every /api request must carry it via the
  * x-app-passcode header. Unset locally, so local dev is unaffected.
  */
-const APP_PASSCODE = process.env.APP_PASSCODE;
+const APP_PASSCODE = process.env.APP_PASSCODE?.trim().toLowerCase();
 if (APP_PASSCODE) {
   app.use("/api", (req, res, next) => {
     if (req.path === "/health") {
       next();
       return;
     }
-    if (req.header("x-app-passcode") === APP_PASSCODE) {
+    // Case/whitespace-insensitive — this gets typed by family members,
+    // possibly one-handed or via voice-to-text, not pasted from a manager.
+    const given = req.header("x-app-passcode")?.trim().toLowerCase();
+    if (given === APP_PASSCODE) {
       next();
       return;
     }

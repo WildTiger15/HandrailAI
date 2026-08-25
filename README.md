@@ -9,15 +9,22 @@ full context, scope, and open items.
 
 ## Status
 
-MVP build steps 2-3 in progress: bare-bones web shell + Claude Agent SDK
-backend wired for a basic request/response loop. Not yet built: voice
-input, the real plain-language status layer, risk-tiered confirmation,
-undo, or testing with real screen-reader users.
+MVP build steps 2-5 done: conversational text/voice input, an Agent SDK
+backend that runs turns in the background (not blocking request/response),
+live status polling, and a global "what's happening?" interrupt that
+answers instantly from whatever's already known — even while a task is
+still running. Not yet built: risk-tiered confirmation, undo, or testing
+with real screen-reader users.
 
 ## Structure
 
-- `server/` — Express + Claude Agent SDK backend (`/api/message`)
-- `client/` — Vite + React frontend (bare-bones shell, no styling yet)
+- `server/` — Express + Claude Agent SDK backend. `/api/message` kicks off
+  a background task and returns immediately; `/api/tasks/:id` polls it;
+  `/api/status` answers "what's happening?" from the current task's
+  accumulated state without starting new work.
+- `client/` — Vite + React frontend: text/voice input, a global
+  "What's happening?" control (button or Alt+Shift+S from anywhere on the
+  page), ARIA live region for status, basic accessible styling.
 
 ## Run locally
 

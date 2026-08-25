@@ -30,18 +30,22 @@ function getSpeechRecognitionConstructor(): SpeechRecognitionConstructor | null 
 }
 
 /**
- * One working voice button (build step 4) — nothing fancier. Browser's
- * Web Speech API only; no server-side transcription fallback yet.
+ * Hold-to-talk voice input: the caller starts listening while a control is
+ * held down (spacebar or a mic button) and stops when it's released. Browser
+ * Web Speech API only; no server-side transcription fallback.
  *
- * Per the plan's "instant acknowledgment" requirement, this hook only
- * transcribes — it never submits on its own. The caller puts the heard
- * text into the input and announces it, so the user can catch a mishear
- * before anything is sent.
+ * This hook only transcribes — it never decides what happens with the
+ * text. The caller (App) is what auto-sends on release, so this stays a
+ * dumb "here's what I heard, or here's that I heard nothing" hook.
  */
-export function useSpeechRecognition(onHeard: (text: string) => void) {
+export function useSpeechRecognition(
+  onHeard: (text: string) => void,
+  onNothingHeard: () => void
+) {
   const [isListening, setIsListening] = useState(false);
   const [isSupported] = useState(() => getSpeechRecognitionConstructor() !== null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const gotResultRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -57,22 +61,28 @@ export function useSpeechRecognition(onHeard: (text: string) => void) {
     recognition.lang = "en-US";
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
+    gotResultRef.current = false;
 
     recognition.onresult = (event) => {
       const transcript = event.results[0]?.[0]?.transcript ?? "";
-      if (transcript) onHeard(transcript);
+      if (transcript) {
+        gotResultRef.current = true;
+        onHeard(transcript);
+      }
     };
     recognition.onerror = () => setIsListening(false);
-    recognition.onend = () => setIsListening(false);
+    recognition.onend = () => {
+      setIsListening(false);
+      if (!gotResultRef.current) onNothingHeard();
+    };
 
     recognitionRef.current = recognition;
     setIsListening(true);
     recognition.start();
-  }, [onHeard]);
+  }, [onHeard, onNothingHeard]);
 
   const stop = useCallback(() => {
     recognitionRef.current?.stop();
-    setIsListening(false);
   }, []);
 
   return { isSupported, isListening, start, stop };

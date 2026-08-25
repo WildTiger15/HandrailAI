@@ -1,8 +1,15 @@
 import express from "express";
 import cors from "cors";
 import { randomUUID } from "node:crypto";
-import { startAgentTask } from "./agent.js";
-import { createTask, getCurrentTask, getTask } from "./taskStore.js";
+import { unlink, writeFile } from "node:fs/promises";
+import { resolveConfirmation, startAgentTask } from "./agent.js";
+import {
+  createTask,
+  getCurrentTask,
+  getTask,
+  markLastChangeUndone,
+  requestMoreDetail,
+} from "./taskStore.js";
 
 const app = express();
 app.use(cors());
@@ -10,11 +17,9 @@ app.use(express.json());
 
 /**
  * Kicks off an agent turn in the background and returns immediately with a
- * task id, instead of blocking until the whole turn finishes (build step
- * 3's behavior). The UI polls /api/tasks/:id for progress. This is what
- * makes the "ask what's happening at any time" interrupt possible — the
- * request that started the work and the request asking about it are now
- * two separate things.
+ * task id, instead of blocking until the whole turn finishes. The UI polls
+ * /api/tasks/:id for progress, including any pending yes/no/tell-me-more
+ * confirmation the agent is waiting on.
  */
 app.post("/api/message", (req, res) => {
   const { message } = req.body ?? {};
@@ -31,7 +36,7 @@ app.post("/api/message", (req, res) => {
   res.status(202).json({ taskId, statusLine: task.statusLine });
 });
 
-/** Poll a specific task's current status/result. */
+/** Poll a specific task's current status/result/pending confirmation. */
 app.get("/api/tasks/:id", (req, res) => {
   const task = getTask(req.params.id);
   if (!task) {
@@ -42,10 +47,75 @@ app.get("/api/tasks/:id", (req, res) => {
 });
 
 /**
- * The "what's happening?" interrupt: answers instantly from whatever the
- * most recent task's accumulated state already is — no new agent turn, no
- * waiting on the task that's still running. If nothing has ever run, says
- * so plainly rather than returning an empty/ambiguous response.
+ * Answers a pending yes/no/tell-me-more confirmation.
+ * - "yes"/"no" resolve the agent's paused tool call.
+ * - "more" never resolves anything — it just marks the detail as
+ *   requested so the next poll includes the fuller explanation, and the
+ *   same yes/no/tell-me-more choice stays pending.
+ */
+app.post("/api/tasks/:id/confirm", (req, res) => {
+  const task = getTask(req.params.id);
+  if (!task?.pendingConfirmation) {
+    res.status(404).json({ error: "Nothing is waiting on a decision right now." });
+    return;
+  }
+
+  const { decision } = req.body ?? {};
+
+  if (decision === "more") {
+    requestMoreDetail(req.params.id);
+    res.json(getTask(req.params.id));
+    return;
+  }
+
+  if (decision !== "yes" && decision !== "no") {
+    res.status(400).json({ error: "decision must be 'yes', 'no', or 'more'." });
+    return;
+  }
+
+  const resolved = resolveConfirmation(task.pendingConfirmation.id, decision);
+  if (!resolved) {
+    res.status(409).json({ error: "That decision already has an answer." });
+    return;
+  }
+
+  res.json({ ok: true });
+});
+
+/**
+ * One-step undo (build step 7): restores the file touched by the most
+ * recent confirmed change to its content from just before that change, or
+ * deletes it if it didn't exist before. Only covers Write/Edit — a Bash
+ * command that was confirmed and run can't be generically reversed, so no
+ * undo is offered for those.
+ */
+app.post("/api/tasks/:id/undo", async (req, res) => {
+  const task = getTask(req.params.id);
+  const change = task?.lastChange;
+
+  if (!change || change.undone) {
+    res.status(404).json({ error: "Nothing to go back to." });
+    return;
+  }
+
+  try {
+    if (change.previousContent === null) {
+      await unlink(change.filePath);
+    } else {
+      await writeFile(change.filePath, change.previousContent, "utf8");
+    }
+    markLastChangeUndone(req.params.id);
+    res.json({ ok: true });
+  } catch (err) {
+    console.error("Undo failed:", err);
+    res.status(500).json({ error: "Couldn't go back to before that change." });
+  }
+});
+
+/**
+ * The "what's happening?" check: answers instantly from whatever the most
+ * recent task's accumulated state already is — no new agent turn, no
+ * waiting on the task that's still running.
  */
 app.get("/api/status", (_req, res) => {
   const task = getCurrentTask();

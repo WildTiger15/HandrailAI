@@ -1,4 +1,22 @@
+import type { ActionKind } from "./riskClassifier.js";
+
 export type TaskStatus = "running" | "done" | "error";
+
+export interface PendingConfirmation {
+  id: string;
+  actionKind: ActionKind;
+  summary: string;
+  /** Only sent to the client once "Tell me more" has been pressed. */
+  detail: string;
+  detailRequested: boolean;
+}
+
+export interface LastChange {
+  filePath: string;
+  /** null means the file didn't exist before — undo means deleting it. */
+  previousContent: string | null;
+  undone: boolean;
+}
 
 export interface TaskState {
   id: string;
@@ -10,6 +28,10 @@ export interface TaskState {
   history: string[];
   /** Final assistant reply text, populated once status is "done". */
   reply: string;
+  /** Present while the agent is waiting on a yes/no/tell-me-more decision. */
+  pendingConfirmation?: PendingConfirmation;
+  /** The most recent file change, if any — lets the UI offer one-step undo. */
+  lastChange?: LastChange;
   createdAt: number;
   updatedAt: number;
 }
@@ -65,6 +87,46 @@ export function failTask(id: string, statusLine: string): void {
   task.status = "error";
   task.statusLine = statusLine;
   task.history.push(statusLine);
+  task.updatedAt = Date.now();
+}
+
+export function setPendingConfirmation(
+  taskId: string,
+  confirmation: Omit<PendingConfirmation, "detailRequested">
+): void {
+  const task = tasks.get(taskId);
+  if (!task) return;
+  task.pendingConfirmation = { ...confirmation, detailRequested: false };
+  task.statusLine = "I need you to decide something before I go on.";
+  task.history.push(task.statusLine);
+  task.updatedAt = Date.now();
+}
+
+export function requestMoreDetail(taskId: string): void {
+  const task = tasks.get(taskId);
+  if (!task?.pendingConfirmation) return;
+  task.pendingConfirmation.detailRequested = true;
+  task.updatedAt = Date.now();
+}
+
+export function clearPendingConfirmation(taskId: string): void {
+  const task = tasks.get(taskId);
+  if (!task) return;
+  task.pendingConfirmation = undefined;
+  task.updatedAt = Date.now();
+}
+
+export function setLastChange(taskId: string, change: Omit<LastChange, "undone">): void {
+  const task = tasks.get(taskId);
+  if (!task) return;
+  task.lastChange = { ...change, undone: false };
+  task.updatedAt = Date.now();
+}
+
+export function markLastChangeUndone(taskId: string): void {
+  const task = tasks.get(taskId);
+  if (!task?.lastChange) return;
+  task.lastChange.undone = true;
   task.updatedAt = Date.now();
 }
 
